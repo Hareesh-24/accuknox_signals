@@ -1,151 +1,74 @@
-"""
-Test suite for AccuKnox Django Trainee Assignment
-===================================================
-Run with:  python manage.py test signals_demo
-"""
-
 import threading
 import time
 
 from django.db import transaction
 from django.test import TestCase
 
+import signals_demo.signals as sig
 from .models import MyModel, RelatedModel
 from .rectangle import Rectangle
 
 
-# We need signals wired up — importing the module ensures @receiver decorators run.
-import signals_demo.signals as _signals_module  # noqa: F401
+class Q1SyncTest(TestCase):
 
-
-# ---------------------------------------------------------------------------
-# Q1 — Django signals are SYNCHRONOUS
-# ---------------------------------------------------------------------------
-class TestQ1SignalIsSynchronous(TestCase):
-    """
-    The q1_sync_handler sleeps for 2 seconds.
-    If signals were async, create() would return almost immediately.
-    The fact that it always takes >= 2 s proves the caller was blocked.
-    """
-
-    def test_caller_blocks_until_handler_finishes(self):
+    def test_signal_is_synchronous(self):
+        sig.handler_done = False
         start = time.time()
-        MyModel.objects.create(name="q1_sync_test")
+        MyModel.objects.create(name="sync_check")
         elapsed = time.time() - start
 
-        # The handler sleeps 2 s, so elapsed must be at least 2 s.
-        self.assertGreaterEqual(
-            elapsed,
-            2.0,
-            msg=f"Expected >= 2 s (synchronous), got {elapsed:.2f} s",
-        )
-
-    def test_handler_finished_flag_is_true_after_create(self):
-        _signals_module._q1_handler_finished = False
-        MyModel.objects.create(name="q1_flag_test")
-        self.assertTrue(
-            _signals_module._q1_handler_finished,
-            "Handler must have completed before create() returned",
-        )
+        # handler sleeps 2 sec, so if create() returned in less than 2s
+        # that would mean async - but it doesnt, it blocks
+        self.assertGreaterEqual(elapsed, 2.0)
+        self.assertTrue(sig.handler_done)
 
 
-# ---------------------------------------------------------------------------
-# Q2 — Django signals run in the SAME THREAD as the caller
-# ---------------------------------------------------------------------------
-class TestQ2SignalRunsInSameThread(TestCase):
-    """
-    We capture threading.current_thread().ident inside the handler and
-    compare it with the caller's ident.  They must be identical.
-    """
+class Q2ThreadTest(TestCase):
 
-    def test_handler_thread_matches_caller_thread(self):
-        _signals_module._q2_handler_thread_id = None
+    def test_same_thread(self):
+        sig.signal_thread_id = None
+        caller_id = threading.current_thread().ident
+        MyModel.objects.create(name="thread_check")
 
-        caller_thread_id = threading.current_thread().ident
-        MyModel.objects.create(name="q2_thread_test")
-
-        self.assertIsNotNone(
-            _signals_module._q2_handler_thread_id,
-            "Handler must have set its thread id",
-        )
-        self.assertEqual(
-            caller_thread_id,
-            _signals_module._q2_handler_thread_id,
-            "Handler thread id must match the caller's thread id",
-        )
+        self.assertIsNotNone(sig.signal_thread_id)
+        self.assertEqual(caller_id, sig.signal_thread_id)
 
 
-# ---------------------------------------------------------------------------
-# Q3 — Django signals run in the SAME DATABASE TRANSACTION as the caller
-# ---------------------------------------------------------------------------
-class TestQ3SignalSharesTransaction(TestCase):
-    """
-    The q3_transaction_handler writes a RelatedModel row.
-    We wrap the whole thing in an atomic block, then roll it back.
-    If handler and caller share a transaction, BOTH rows disappear.
-    If they don't, the RelatedModel row would survive — but it doesn't.
-    """
+class Q3TransactionTest(TestCase):
 
-    def test_rollback_removes_both_rows(self):
+    def test_signal_shares_transaction(self):
         saved_pk = None
-
         try:
             with transaction.atomic():
-                obj = MyModel.objects.create(name="q3_tx_test")
+                obj = MyModel.objects.create(name="tx_check")
                 saved_pk = obj.pk
-                raise Exception("Intentional rollback")
-        except Exception:
+                raise Exception("force rollback")
+        except:
             pass
 
-        self.assertFalse(
-            MyModel.objects.filter(pk=saved_pk).exists(),
-            "MyModel row should be gone after rollback",
-        )
-        self.assertFalse(
-            RelatedModel.objects.filter(note__contains=f"pk={saved_pk}").exists(),
-            "RelatedModel row (written by handler) should also be gone — "
-            "proving it shared the same transaction",
-        )
+        # both rows should be gone after rollback
+        self.assertFalse(MyModel.objects.filter(pk=saved_pk).exists())
+        self.assertFalse(RelatedModel.objects.filter(note__contains=f"pk {saved_pk}").exists())
 
-    def test_commit_keeps_both_rows(self):
-        """Counter-check: when the transaction commits, both rows persist."""
-        obj = MyModel.objects.create(name="q3_commit_test")
-
+    def test_rows_exist_without_rollback(self):
+        obj = MyModel.objects.create(name="no_rollback")
         self.assertTrue(MyModel.objects.filter(pk=obj.pk).exists())
-        self.assertTrue(
-            RelatedModel.objects.filter(note__contains=f"pk={obj.pk}").exists()
-        )
+        self.assertTrue(RelatedModel.objects.filter(note__contains=f"pk {obj.pk}").exists())
 
 
-# ---------------------------------------------------------------------------
-# Rectangle class
-# ---------------------------------------------------------------------------
-class TestRectangle(TestCase):
+class RectangleTest(TestCase):
 
-    def test_iteration_order(self):
-        rect = Rectangle(10, 5)
-        items = list(rect)
-        self.assertEqual(items[0], {"length": 10})
-        self.assertEqual(items[1], {"width": 5})
+    def test_iteration_gives_length_first(self):
+        r = Rectangle(10, 5)
+        items = list(r)
+        self.assertEqual(items[0], {'length': 10})
+        self.assertEqual(items[1], {'width': 5})
 
-    def test_iteration_length(self):
-        rect = Rectangle(3, 7)
-        self.assertEqual(len(list(rect)), 2)
+    def test_only_two_items(self):
+        r = Rectangle(3, 7)
+        self.assertEqual(len(list(r)), 2)
 
-    def test_custom_dimensions(self):
-        rect = Rectangle(100, 200)
-        length_item, width_item = list(rect)
-        self.assertEqual(length_item["length"], 100)
-        self.assertEqual(width_item["width"], 200)
-
-    def test_is_iterable(self):
-        rect = Rectangle(1, 1)
-        # Should not raise
-        for _ in rect:
-            pass
-
-    def test_type_hints_accepted(self):
-        # Both int values should be stored as-is
-        rect = Rectangle(length=8, width=4)
-        self.assertEqual(rect.length, 8)
-        self.assertEqual(rect.width, 4)
+    def test_values_are_correct(self):
+        r = Rectangle(length=20, width=8)
+        self.assertEqual(r.length, 20)
+        self.assertEqual(r.width, 8)

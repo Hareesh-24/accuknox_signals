@@ -1,108 +1,57 @@
-# AccuKnox Django Trainee Assignment
+# AccuKnox Django Assignment
 
 **Hareesh Saravanan** | hareeshsaravanan5@gmail.com
 
----
-
-## Project Structure
-
-```
-accuknox_signals/
-├── manage.py
-├── README.md
-├── accuknox_signals/
-│   └── settings.py
-└── signals_demo/
-    ├── apps.py              ← registers signal handlers via ready()
-    ├── models.py            ← MyModel, RelatedModel
-    ├── signals.py           ← all three signal proofs + demo functions
-    ├── rectangle.py         ← Rectangle class
-    ├── tests.py             ← full test suite
-    └── management/
-        └── commands/
-            └── run_demos.py ← interactive CLI demo
-```
-
 ## Setup
 
-```bash
+```
 pip install django
 python manage.py migrate
 ```
 
-## Run Tests
+## Run tests
 
-```bash
+```
 python manage.py test signals_demo
 ```
 
-## Run Interactive Demo
+## Run demo
 
-```bash
+```
 python manage.py run_demos
 ```
 
 ---
 
-## Q1 — Are Django signals synchronous or asynchronous?
+## Q1 - Are django signals sync or async?
 
-**Answer: SYNCHRONOUS.**
+**Answer: Synchronous**
 
-When a signal is fired, every connected receiver runs to completion *before*
-`send()` (and therefore the caller) returns.  The caller is fully blocked for
-the duration of all handlers.
+The signal handler runs before the caller gets back control. To prove this i added a `time.sleep(2)` inside the handler and timed how long `MyModel.objects.create()` takes on the caller side. It always blocks for 2+ seconds which means the caller was waiting for the handler to finish - that's synchronous behavior.
 
-### Proof — `signals_demo/signals.py` → `q1_demonstrate()`
-
-The `q1_sync_handler` sleeps for **2 seconds** when a `MyModel` instance is
-saved.  We time the `MyModel.objects.create()` call on the caller side.
-
-- If signals were **async**, `create()` would return in ~0 ms.
-- Because signals are **sync**, `create()` always takes **≥ 2 s** — the caller
-  was blocked the entire time the handler ran.
+If it was async, create() would return instantly and the elapsed time would be near 0.
 
 ---
 
-## Q2 — Do Django signals run in the same thread as the caller?
+## Q2 - Do signals run in same thread as caller?
 
-**Answer: YES.**
+**Answer: Yes**
 
-The handler always executes on the exact same OS thread that fired the signal.
-
-### Proof — `signals_demo/signals.py` → `q2_demonstrate()`
-
-`threading.current_thread().ident` gives the unique numeric id of the running
-thread.  We capture it both in the caller and inside `q2_thread_handler`.
-They are always equal — same thread, no dispatching to a worker pool.
+I captured `threading.current_thread().ident` both in the caller and inside the signal handler. They are always the same value which proves the handler runs in the same thread.
 
 ---
 
-## Q3 — Do Django signals run in the same database transaction as the caller?
+## Q3 - Do signals run in same db transaction as caller?
 
-**Answer: YES (by default).**
+**Answer: Yes (by default)**
 
-Signal handlers are called within whatever database transaction is active at
-the point the signal fires.  No implicit transaction boundary is introduced.
+The signal handler creates a RelatedModel row when MyModel is saved. I wrapped the create() call in a `transaction.atomic()` block and then raised an exception to force a rollback.
 
-### Proof — `signals_demo/signals.py` → `q3_demonstrate_same_transaction()`
-
-`q3_transaction_handler` writes a `RelatedModel` row when `MyModel` is saved.
-We wrap `MyModel.objects.create()` in an `atomic()` block, then force a
-rollback by raising an exception.
-
-After the rollback:
-- The `MyModel` row is **gone** ✓
-- The `RelatedModel` row (written by the handler) is also **gone** ✓
-
-If the handler had used its own independent transaction, the `RelatedModel`
-row would survive the rollback.  It doesn't — both rows share the same fate —
-conclusively proving they ran in the same transaction.
+After rollback both rows are gone - the MyModel row and the RelatedModel row that the signal created. If they were in separate transactions, the RelatedModel row would still be there after the rollback. Since both disappear it proves they shared the same transaction.
 
 ---
 
-## Rectangle Class
-
-**File:** `signals_demo/rectangle.py`
+## Rectangle class
 
 ```python
 class Rectangle:
@@ -111,22 +60,17 @@ class Rectangle:
         self.width = width
 
     def __iter__(self):
-        yield {"length": self.length}
-        yield {"width": self.width}
+        yield {'length': self.length}
+        yield {'width': self.width}
 ```
 
-### Usage
+used `yield` inside `__iter__` to make it iterable without needing a separate iterator class. yields length first then width as required.
 
 ```python
-rect = Rectangle(10, 5)
-for item in rect:
+r = Rectangle(10, 5)
+for item in r:
     print(item)
 
-# Output:
 # {'length': 10}
 # {'width': 5}
 ```
-
-`__iter__` is implemented as a generator using `yield` — the cleanest approach
-without a separate iterator class.  Length is always yielded first, width
-second, matching the spec exactly.
